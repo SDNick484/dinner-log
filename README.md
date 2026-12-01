@@ -9,7 +9,7 @@ For each dinner you can record:
 
 - **Day** and **what you had**
 - **Where it came from**: a cookbook (title + page), a website (site + link), a restaurant (name + location), or your own creation
-- A **1–10 rating** (optional)
+- A **1–10 rating** (optional), set with a slider in half-point steps (7.5 counts), plus − and + buttons for fine nudges
 - **Notes** and any number of **photos**
 
 It's built for phones: a big "+" button, camera/gallery photo picker, installable to the home screen as a PWA, and once installed it shows up in Android's share sheet, so a photo or a recipe link can be shared straight into a new dinner. The log is searchable and grouped by month. Cookbook and restaurant names autocomplete from what you've entered before.

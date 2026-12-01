@@ -75,7 +75,9 @@ CREATE TABLE IF NOT EXISTS meals (
     source_title TEXT NOT NULL DEFAULT '',   -- cookbook title, site name, or restaurant
     source_detail TEXT NOT NULL DEFAULT '',  -- page number, URL, or restaurant location
     notes TEXT NOT NULL DEFAULT '',
-    rating INTEGER CHECK (rating BETWEEN 1 AND 10),  -- NULL = not rated
+    -- NULL = not rated; 1 to 10 in 0.5 steps. INTEGER affinity keeps whole values as ints and stores 7.5 as a REAL, so
+    -- databases from before half points need no migration.
+    rating INTEGER CHECK (rating BETWEEN 1 AND 10),
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     cookbook_book_id INTEGER,                -- Cookbook Collection books.id, when picked from its catalog
     cookbook_recipe_id INTEGER,              -- Cookbook Collection recipes.id
@@ -497,6 +499,18 @@ def share_eligible(source_type, book_uid, recipe_uid):
     return source_type in CATALOG_SOURCES or bool(parse_cookbook_uid(book_uid) or parse_cookbook_uid(recipe_uid))
 
 
+def parse_rating(value):
+    """A rating from 1 to 10 in half-point steps, or None. Whole numbers come back as ints (8.0 -> 8), halves as floats
+    (7.5), so a whole rating reads the same as before and the history feed keeps sending 8, not 8.0."""
+    try:
+        n = float(str(value or "").strip())
+    except ValueError:
+        return None
+    if not (1 <= n <= 10) or not (n * 2).is_integer():   # also rejects nan and inf
+        return None
+    return int(n) if n.is_integer() else n
+
+
 def parse_meal_params(params, default_source="cookbook"):
     if "source_type" in params:
         stype = str(params.get("source_type") or "")
@@ -509,8 +523,7 @@ def parse_meal_params(params, default_source="cookbook"):
         day = datetime.date.fromisoformat(day).isoformat()  # normalize e.g. 20261028
     except ValueError:
         day = local_today().isoformat()
-    raw = str(params.get("rating") or "").strip()
-    rating = int(raw) if raw.isdigit() and 1 <= int(raw) <= 10 else None
+    rating = parse_rating(params.get("rating"))
     return {
         "day": day,
         "name": str(params.get("name") or "").strip(),
