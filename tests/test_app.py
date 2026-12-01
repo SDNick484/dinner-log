@@ -60,10 +60,37 @@ def test_restaurant_source_and_rating(client):
     assert "Luigi" in text(client.get("/new"))   # offered for autocomplete
 
 
-@pytest.mark.parametrize("bad", ["0", "11", "-1", "abc", ""])
+@pytest.mark.parametrize("bad", ["0", "0.5", "10.5", "11", "-1", "abc", "", "7.25", "7.3", "nan", "inf", "1e1x"])
 def test_invalid_rating_is_ignored(client, bad):
     r = client.post("/new", data={"name": "x", "rating": bad})
     assert "★" not in text(client.get(r.headers["Location"]))
+
+
+@pytest.mark.parametrize("raw,shown", [("7.5", "★ 7.5"), ("1.5", "★ 1.5"), ("9.5", "★ 9.5"),
+                                       ("8.0", "★ 8"), ("10", "★ 10"), ("1", "★ 1")])
+def test_half_point_ratings(client, raw, shown):
+    r = client.post("/new", data={"name": "Soup", "rating": raw})
+    page = text(client.get(r.headers["Location"]))
+    assert shown + "<" in page or shown + "/" in page   # "★ 7.5<small>/10", never "★ 7.50" or "★ 8.0"
+    assert "★ 8.0" not in page and "★ 10.0" not in page
+
+
+def test_half_point_rating_is_stored_and_served_as_a_number(tmp_path):
+    a = load_app(tmp_path)
+    c = a.app.test_client()
+    c.post("/new", data={"name": "Half", "rating": "7.5", "day": "2026-10-01"})
+    c.post("/new", data={"name": "Whole", "rating": "8.0", "day": "2026-10-02"})
+    with sqlite3.connect(tmp_path / "meals.db") as con:
+        got = dict(con.execute("SELECT name, rating FROM meals").fetchall())
+    assert got == {"Half": 7.5, "Whole": 8} and isinstance(got["Whole"], int)   # whole stays an int
+
+
+def test_half_point_rating_in_feed_and_favorites_filter(client):
+    client.post("/new", data={"name": "Almost", "rating": "7.5", "day": "2026-10-01"})
+    client.post("/new", data={"name": "Fav", "rating": "8.5", "day": "2026-10-02"})
+    assert "★ 7.5/10" in text(client.get("/"))
+    fav = text(client.get("/?fav=1"))
+    assert "Fav" in fav and "Almost" not in fav            # FAVORITE_MIN is 8
 
 
 def test_edit_rating_and_clear(client):
@@ -140,7 +167,7 @@ def test_new_meal_prefill_from_query_params(client):
     assert 'value="Mexican Everyday"' in html
     assert 'value="p. 45"' in html
     assert 'Delicious</textarea>' in html
-    assert 'value="9" checked' in html
+    assert 'name="rating" value="9"' in html            # the slider's hidden field carries the prefill
 
 
 
@@ -151,7 +178,7 @@ def test_new_meal_prefill_invalid_params_fallback(client):
     today = sys.modules["app"].local_today()  # the app's "today" (APP_TZ), not this machine's
     assert f'value="{today.isoformat()}"' in html
     assert 'value="original" checked' in html
-    assert 'checked' not in [line for line in html.splitlines() if 'name="rating"' in line and 'checked' in line]
+    assert 'name="rating" value=""' in html             # out-of-range prefill leaves the meal unrated
 
 
 def test_quick_date_buttons_rendered(client):
@@ -543,3 +570,11 @@ def test_cookbook_url_without_scheme_gets_one(tmp_path, monkeypatch):
     assert a.base_url("") == ""
     monkeypatch.delenv("COOKBOOK_URL")
     load_app(tmp_path)
+
+
+def test_form_has_half_point_slider(client):
+    html = text(client.get("/new"))
+    assert 'type="range"' in html and 'min="1"' in html and 'max="10"' in html and 'step="0.5"' in html
+    assert 'name="rating" value=""' in html             # unrated by default
+    edit = text(client.get(client.post("/new", data={"name": "Soup", "rating": "6.5"}).headers["Location"] + "/edit"))
+    assert 'name="rating" value="6.5"' in edit
