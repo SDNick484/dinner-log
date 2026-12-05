@@ -5,7 +5,15 @@
 # app-backup job is installed, that job already backs up /var/lib/dinner-log, so this one does nothing.
 # Log: /var/log/dinner-log-backup.log
 CONF=${DINNER_CONF:-/etc/conf.d/dinner-log}
-APP_DIR=${DINNER_APP_DIR:-/opt/dinner-log}
+# Under ha-deploy's release mode the code is the release that /opt/dinner-log/current points at; after a
+# plain install it is in /opt/dinner-log itself. Looked up on every run, so the job follows an adoption.
+if [ -n "${DINNER_APP_DIR:-}" ]; then
+    APP_DIR=$DINNER_APP_DIR
+elif [ -e /opt/dinner-log/current ]; then
+    APP_DIR=/opt/dinner-log/current
+else
+    APP_DIR=/opt/dinner-log
+fi
 LOG=${DINNER_BACKUP_LOG:-/var/log/dinner-log-backup.log}
 # shellcheck disable=SC1090
 [ -f "$CONF" ] && . "$CONF"
