@@ -11,6 +11,10 @@
 # - backs up the database nightly (/etc/periodic/daily/dinner-log-backup), unless Cookbook
 #   Collection's app-backup job on the same host already does
 # Safe to re-run.
+#
+# On a host where ha-deploy's release mode deploys the app (/opt/dinner-log/current exists) it leaves
+# the app, the init script, and the running service alone, and only adds missing settings and the
+# nightly backup job (and, with DINNER_HEIC=1, pillow-heif in /opt/dinner-log/vendor).
 set -eu
 
 [ "$(id -u)" = 0 ] || { echo "Run as root." >&2; exit 1; }
@@ -22,19 +26,38 @@ SRC="$(cd "$(dirname "$0")/.." && pwd)"
 APP_DIR=/opt/dinner-log
 DATA_DIR=/var/lib/dinner-log
 CONF=/etc/conf.d/dinner-log
+# What the app is at run time. One line, in this form: deploy/release-build.sh reads it, so a release
+# built for ha-deploy holds the same files as this install.
+APP_FILES="app.py backfill_uids.py backfill_thumbs.py backup.py templates static"
+
+# Under ha-deploy's release mode (deploy/app.toml) the code is $APP_DIR/releases/<sha>, with
+# $APP_DIR/current pointing at the running one. This installer then leaves the app, the init script, and
+# the running service alone: it only adds missing settings and the backup job.
+RELEASE=0
+if [ -e "$APP_DIR/current" ] || [ -L "$APP_DIR/current" ]; then RELEASE=1; fi
 
 echo "==> Installing packages"
+# The same list as apk_packages in deploy/app.toml (tests/test_release.py compares them).
 apk add --no-cache python3 py3-flask py3-pillow py3-gunicorn py3-jwt py3-cryptography tzdata su-exec >/dev/null
-GUNICORN="$(command -v gunicorn)"
 
 echo "==> Creating user and directories"
 addgroup -S dinnerlog 2>/dev/null || true
 adduser -S -D -H -G dinnerlog -h "$DATA_DIR" -s /sbin/nologin dinnerlog 2>/dev/null || true
 mkdir -p "$APP_DIR" "$DATA_DIR"
 
-echo "==> Copying app to $APP_DIR"
-rm -rf "$APP_DIR/app.py" "$APP_DIR/backfill_uids.py" "$APP_DIR/backfill_thumbs.py" "$APP_DIR/backup.py" "$APP_DIR/templates" "$APP_DIR/static"
-cp -r "$SRC/app.py" "$SRC/backfill_uids.py" "$SRC/backfill_thumbs.py" "$SRC/backup.py" "$SRC/templates" "$SRC/static" "$APP_DIR/"
+if [ "$RELEASE" = 1 ]; then
+    echo "==> $APP_DIR/current exists: the app is deployed by ha-deploy, so it is left as it is"
+else
+    echo "==> Copying app to $APP_DIR"
+    # COMMIT is what /healthz reports: deploy/build.sh puts it in the payload when it builds from a clean
+    # checkout. Without one (a run straight from a checkout) an older install's COMMIT must not stay.
+    for f in $APP_FILES; do
+        rm -rf "${APP_DIR:?}/$f"
+        cp -r "$SRC/$f" "$APP_DIR/"
+    done
+    rm -f "$APP_DIR/COMMIT"
+    [ ! -f "$SRC/COMMIT" ] || cp "$SRC/COMMIT" "$APP_DIR/COMMIT"
+fi
 
 if [ "${DINNER_HEIC:-}" = 1 ]; then
     # Optional: pillow-heif bundles libheif, so it isn't patched through apk; re-run with DINNER_HEIC=1 to
@@ -62,7 +85,15 @@ Image.open(b).load()
     fi
 fi
 
-chown -R root:root "$APP_DIR"
+# Root's, and not writable by anyone else: the service only reads its code, and ha-deploy refuses a
+# directory that is not. Under release mode the releases are ha-deploy's and are not touched.
+if [ "$RELEASE" = 1 ]; then
+    chown root:root "$APP_DIR"
+    [ ! -d "$APP_DIR/vendor" ] || chown -R root:root "$APP_DIR/vendor"
+else
+    chown -R root:root "$APP_DIR"
+fi
+chmod 755 "$APP_DIR"
 chown -R dinnerlog:dinnerlog "$DATA_DIR"
 chmod 750 "$DATA_DIR"
 
@@ -125,7 +156,11 @@ rc-service crond start >/dev/null 2>&1 || true
 if [ -e /etc/periodic/daily/app-backup ]; then
     BACKUP_NOTE="Backups: Cookbook Collection's app-backup covers this host (Dinner Log's job skips itself)"
 elif [ -f "$CONF_DATA_DIR/meals.db" ]; then
-    echo "==> Backing up the database before restarting"
+    if [ "$RELEASE" = 1 ]; then
+        echo "==> Backing up the database"
+    else
+        echo "==> Backing up the database before restarting"
+    fi
     /etc/periodic/daily/dinner-log-backup \
         || echo "    (backup reported a problem; see /var/log/dinner-log-backup.log)" >&2
     BACKUP_NOTE="Backups: nightly to $BACKUP_DIR (log: /var/log/dinner-log-backup.log)"
@@ -133,30 +168,15 @@ else
     BACKUP_NOTE="Backups: nightly to $BACKUP_DIR (log: /var/log/dinner-log-backup.log)"
 fi
 
-cat > /etc/init.d/dinner-log <<INITEOF
-#!/sbin/openrc-run
-name="dinner-log"
-description="Dinner Log (household meal tracker)"
-command="$GUNICORN"
-command_args="-b \${DINNER_BIND:-0.0.0.0}:\${DINNER_PORT:-8000} -w 1 --threads 4 --chdir $APP_DIR app:app"
-command_user="dinnerlog:dinnerlog"
-command_background=true
-pidfile="/run/dinner-log.pid"
-output_log="/var/log/dinner-log.log"
-error_log="/var/log/dinner-log.log"
-
-depend() {
-    need net
-}
-
-start_pre() {
-    checkpath -f -o dinnerlog:dinnerlog /var/log/dinner-log.log
-}
-INITEOF
-chmod +x /etc/init.d/dinner-log
-
 rc-update add dinner-log default >/dev/null 2>&1 || true
-rc-service dinner-log restart >/dev/null 2>&1 || rc-service dinner-log start
+if [ "$RELEASE" = 1 ]; then
+    # ha-deploy installs the init script from the release, and restarts the service when it deploys.
+    echo "==> Not restarting: the service keeps running the release ha-deploy put in $APP_DIR/current"
+else
+    # The tracked init script, the one ha-deploy's release mode installs too.
+    install -m 755 "$SRC/deploy/dinner-log.initd" /etc/init.d/dinner-log
+    rc-service dinner-log restart >/dev/null 2>&1 || rc-service dinner-log start
+fi
 
 # shellcheck disable=SC1090
 . "$CONF"
@@ -176,6 +196,11 @@ done
 
 IP="$(ip -4 -o addr show 2>/dev/null | awk '$2 != "lo" {print $4}' | cut -d/ -f1 | head -n1)"
 echo
+if [ "$RELEASE" = 1 ]; then
+    echo "Dinner Log is deployed by ha-deploy ($APP_DIR/current -> $(readlink "$APP_DIR/current")): this run only added"
+    echo "missing settings and the backup job. Upgrades come from merges to main. Settings that changed, and a"
+    echo "pillow-heif installed just now, take effect at the next restart: rc-service dinner-log restart"
+fi
 echo "Dinner Log is running: http://${IP:-<host-ip>}:$PORT"
 echo "Data: $CONF_DATA_DIR (database + photos)"
 echo "$BACKUP_NOTE"

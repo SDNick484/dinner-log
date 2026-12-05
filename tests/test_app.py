@@ -578,3 +578,46 @@ def test_form_has_half_point_slider(client):
     assert 'name="rating" value=""' in html             # unrated by default
     edit = text(client.get(client.post("/new", data={"name": "Soup", "rating": "6.5"}).headers["Location"] + "/edit"))
     assert 'name="rating" value="6.5"' in edit
+
+
+# ------------------------------------------------------------------ /healthz
+def test_healthz_is_json_with_status_and_commit(tmp_path):
+    r = load_app(tmp_path).app.test_client().get("/healthz")
+    assert r.status_code == 200 and r.mimetype == "application/json"
+    assert r.headers["Cache-Control"] == "no-store"
+    assert r.get_json()["status"] == "ok" and "commit" in r.get_json()
+
+
+def test_healthz_commit(tmp_path, monkeypatch):
+    """/healthz reports the first line of COMMIT beside app.py, read on every request, and only a full SHA."""
+    a = load_app(tmp_path / "data")
+    c = a.app.test_client()
+    monkeypatch.setattr(a, "APP_DIR", str(tmp_path))
+    assert c.get("/healthz").get_json() == {"status": "ok", "commit": None}     # no COMMIT file
+    one, two = "0123456789abcdef0123456789abcdef01234567", "f" * 40
+    (tmp_path / "COMMIT").write_text(f"{one}\nexample/dinner-log\n")
+    assert c.get("/healthz").get_json() == {"status": "ok", "commit": one}
+    (tmp_path / "COMMIT").write_text(f"{two}\nexample/dinner-log\n")            # a deploy: no restart needed
+    assert c.get("/healthz").get_json()["commit"] == two
+    for bad in ("", "\n", "abc1234\n", one[:39] + "\n", one + "0\n", one.upper() + "\n", "g" * 40 + "\n",
+                f"example/dinner-log\n{one}\n", "\xff\xfe\n"):
+        (tmp_path / "COMMIT").write_bytes(bad.encode("latin-1"))
+        r = c.get("/healthz")
+        assert r.status_code == 200 and r.get_json() == {"status": "ok", "commit": None}, bad
+    (tmp_path / "COMMIT").unlink()
+    (tmp_path / "COMMIT").mkdir()                                               # unreadable: still an answer
+    assert c.get("/healthz").get_json() == {"status": "ok", "commit": None}
+
+
+def test_healthz_says_so_when_the_database_is_unavailable(tmp_path, monkeypatch):
+    a = load_app(tmp_path / "data")
+    monkeypatch.setattr(a, "APP_DIR", str(tmp_path))
+    (tmp_path / "COMMIT").write_text("a" * 40 + "\n")
+
+    def broken():
+        raise a.sqlite3.OperationalError("unable to open database file")
+
+    monkeypatch.setattr(a, "db", broken)
+    r = a.app.test_client().get("/healthz")
+    assert r.status_code == 503 and r.mimetype == "application/json"
+    assert r.get_json() == {"status": "database unavailable", "commit": "a" * 40}

@@ -1,0 +1,29 @@
+#!/sbin/openrc-run
+# OpenRC service for Dinner Log. Installed as /etc/init.d/dinner-log by the installer
+# (deploy/install-alpine.sh) and by ha-deploy's release mode (deploy/app.toml).
+# Settings live in /etc/conf.d/dinner-log, which OpenRC loads before this file: DINNER_BIND and
+# DINNER_PORT are read here, and the lines that start with `export` reach the app.
+name="dinner-log"
+description="Dinner Log (household meal tracker)"
+# Under ha-deploy's release mode the code is the release that /opt/dinner-log/current points at;
+# after a plain install it is in /opt/dinner-log itself.
+if [ -e /opt/dinner-log/current ]; then
+    dinner_log_dir=/opt/dinner-log/current
+else
+    dinner_log_dir=/opt/dinner-log
+fi
+command="/usr/bin/gunicorn"
+command_args="-b ${DINNER_BIND:-0.0.0.0}:${DINNER_PORT:-8000} -w 1 --threads 4 --chdir ${dinner_log_dir} app:app"
+command_user="dinnerlog:dinnerlog"
+command_background=true
+pidfile="/run/dinner-log.pid"
+output_log="/var/log/dinner-log.log"
+error_log="/var/log/dinner-log.log"
+
+depend() {
+    need net
+}
+
+start_pre() {
+    checkpath -f -o dinnerlog:dinnerlog /var/log/dinner-log.log
+}

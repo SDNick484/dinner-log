@@ -143,3 +143,17 @@ jobs:
         run: docker build -t dinner-log:ci .
       - name: Run and check
         run: sh .github/scripts/check-docker.sh dinner-log:ci
+
+  release:
+    # A real adopt, deploy, and rollback with ha-deploy (the deployer that puts every green merge to main on
+    # the server), in a container of the production Alpine release: deploy/rehearse.sh. The deployer only
+    # deploys commits whose checks passed, so this job is what keeps a broken release build, init script, or
+    # installer off the server.
+    name: release
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rehearse the install, adopt, deploy, and rollback
+        run: docker run --rm -v "$PWD:/src:ro" alpine:3.24 sh /src/deploy/rehearse.sh
