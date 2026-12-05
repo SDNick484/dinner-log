@@ -1,0 +1,24 @@
+# What ha-deploy's release mode needs to deploy this repo on every green merge to main
+# (https://github.com/SDNick484/ha-deploy, docs/contract.md). Nothing here is host specific: the
+# health URL and the pins this file must stay inside are in the deploy host's own registry.
+# deploy/rehearse.sh (the CI `release` job) runs a real adopt, deploy, and rollback with it.
+schema = 1
+service_user = "dinnerlog"
+services = ["dinner-log"]
+# The same list as the `apk add` in deploy/install-alpine.sh (tests/test_release.py compares
+# them): the app runs on Alpine's own gunicorn and Python packages, so a release holds no venv.
+# tzdata is the zone database behind APP_TZ, and su-exec is what the nightly backup job drops
+# root with. HEIC support (DINNER_HEIC=1) is not a package: see README > HEIC photos.
+apk_packages = ["python3", "py3-flask", "py3-pillow", "py3-gunicorn", "py3-jwt", "py3-cryptography", "tzdata", "su-exec"]
+# The database and the photos. Snapshotted before every deploy and put back after a failed one.
+data_dirs = ["/var/lib/dinner-log"]
+# Not deploy/build.sh, which builds the one-file installer.
+build = ["sh", "deploy/release-build.sh"]
+# Changes to these alone don't change what a release holds or how it runs, so they don't need a
+# deploy. deploy/install-alpine.sh is not here: the release's file list is read from it.
+ignore_paths = [".dockerignore", ".env.example", ".github", ".gitignore", "CLAUDE.md", "Dockerfile", "LICENSE", "README.md", "deploy/build.sh", "deploy/dinner-log-backup", "deploy/docker-entrypoint.sh", "deploy/history-token.sh", "deploy/rehearse.sh", "deploy/requirements-heic.txt", "docker-compose.yml", "pytest.ini", "requirements.txt", "tests"]
+
+# No migrate: the app creates and upgrades its schema when it starts. No [[cron]]: the nightly
+# backup runs as root, so it stays the copy the installer puts in /etc/periodic/daily.
+[init_scripts]
+dinner-log = "deploy/dinner-log.initd"

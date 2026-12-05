@@ -81,6 +81,51 @@ DINNER_PORT=8000 DINNER_BIND=127.0.0.1 DINNER_TZ=America/Chicago sh setup-dinner
 
 Building needs `python3`, `base64` and `tar` (GNU or busybox) on the machine you build on. The installer unpacks the app to a temporary folder and runs the same `deploy/install-alpine.sh`. Re-run the installer (either way) after `git pull` to upgrade. Your data is kept, and so are your settings in `/etc/conf.d/dinner-log`; any `DINNER_*` variable you pass updates just that setting. `DINNER_BIND` defaults to `0.0.0.0` (all interfaces); see Security below.
 
+### Deployed on every merge (optional)
+
+`deploy/app.toml` is the manifest for [ha-deploy](https://github.com/SDNick484/ha-deploy)'s release mode, which deploys every merge to `main` whose checks passed, and puts the previous release back if the new one does not come up reporting its commit on `/healthz`. It builds each commit as an unprivileged user with `deploy/release-build.sh` (the app's files, with no venv: the app runs on Alpine's gunicorn and Python packages), installs it as `/opt/dinner-log/releases/<sha>`, and points `/opt/dinner-log/current` at it. The init script (`deploy/dinner-log.initd`, the one the installer installs too) runs from `current` when it exists and from `/opt/dinner-log` otherwise, so a host moves from the installer to release mode without a reinstall. `/var/lib/dinner-log` and `/etc/conf.d/dinner-log` are never touched by a deploy, except that the data is snapshotted first and restored if the release has to be rolled back.
+
+On the deploy host, as root, after the installer has been run at some point (it creates the user, the settings, and the service). The project's line in ha-deploy's registry, with your own checkout path and port:
+
+```
+dinner-log name="Dinner Log" mode=release repo=SDNick484/dinner-log src=<checkout> dest=/opt/dinner-log service=dinner-log user=dinnerlog health=http://127.0.0.1:<port>/healthz checks="alpine 3.24,docker image,release"
+```
+
+`checks=` is split at commas, so it cannot name the jobs whose names hold one (*lint*, the *pytest* matrix, and *alpine 3.24, HEIC*). They are not skipped: ha-deploy also waits for every check that ran on the commit, and those run on every push. Then, once:
+
+```sh
+vim /etc/ha-deploy/projects.conf      # the line above
+su -s /bin/sh deploy -c 'ha-deploy check'
+rc-service ha-deploy reload
+su -s /bin/sh deploy -c 'git -C <checkout> pull --ff-only'
+su -s /bin/sh deploy -c 'ha-deploy manifest-check <checkout>/deploy/app.toml --project dinner-log'
+su -s /bin/sh deploy -c 'ha-deploy adopt dinner-log --sha "$(git -C <checkout> rev-parse HEAD)"'
+sh setup-dinner-log.sh                # a current installer, once: see the backup job below
+```
+
+`adopt` builds the first release, replaces `/etc/init.d/dinner-log` with the tracked script (it saves the old one first), switches, restarts, and checks `/healthz`. From then on every green merge is deployed without the installer.
+
+What a deploy does not carry, and the installer still does:
+
+- **The nightly backup job** (`/etc/periodic/daily/dinner-log-backup`) runs as root, so it is not part of a release, and a deploy does **not** update it. It runs `backup.py` from `/opt/dinner-log/current` when that exists and from `/opt/dinner-log` otherwise. A host installed before this layout has an older copy that only knows `/opt/dinner-log`: run a current installer once after adopting, and again after a change to `deploy/dinner-log-backup`.
+- **New settings.** The installer adds the ones missing from `/etc/conf.d/dinner-log`.
+- **HEIC support.** `DINNER_HEIC=1` puts `pillow-heif` in `/opt/dinner-log/vendor`, beside the releases and not inside them, and the settings name that path. A host that had it keeps it through adoption and every deploy, as long as `vendor` is left in place. A release never contains it, and a deploy never updates it: re-run the installer with `DINNER_HEIC=1` for that, then restart the service.
+
+On an adopted host the installer leaves the releases, the init script, and the running service alone: it does not unpack the app or restart anything.
+
+The plain install's files stay in `/opt/dinner-log` beside `releases` and `current`. Once the app has run from `current` for a while, and a current installer has replaced the backup job, remove them (everything except those two and `vendor`), and restart to see that nothing needed them:
+
+```sh
+find /opt/dinner-log -mindepth 1 -maxdepth 1 ! -name releases ! -name current ! -name vendor -exec rm -rf {} +
+rc-service dinner-log restart
+wget -qO- http://127.0.0.1:<port>/healthz
+/etc/periodic/daily/dinner-log-backup; tail -n 3 /var/log/dinner-log-backup.log
+```
+
+The one-off commands below (`backfill_thumbs`, `backfill_uids`) are run from the app's directory: on an adopted host that is `/opt/dinner-log/current`, not `/opt/dinner-log`.
+
+The CI `release` job (`deploy/rehearse.sh`) runs all of this with the real deployer in an `alpine:3.24` container: the installer, the adoption, a deploy of a second commit, a deploy of a commit that cannot start (which must end with the previous release running again), the cleanup, and the installer once more, with the backup job run after each step.
+
 ## Photos
 
 **In the browser first.** Before the form is sent, the page re-encodes JPEG, PNG and WebP photos itself: turned upright, scaled to 1600 px on the long edge and saved as JPEG (quality 0.85, transparency on white). That makes uploads from a phone a fraction of the size, and since the re-encoded file carries no EXIF, location data never leaves the phone. Anything the browser can't decode (often HEIC on Android) is sent as it is. Save reads *Preparing photos…* while this runs. The server never relies on it: every upload goes through the checks below either way.
@@ -92,7 +137,7 @@ Building needs `python3`, `base64` and `tar` (GNU or busybox) on the machine you
 Phones that save HEIC (some iPhone and Samsung settings) need the optional [`pillow-heif`](https://pypi.org/project/pillow-heif/) package. Without it HEIC uploads are skipped with a notice that lists the formats the server does accept, and Safari normally converts to JPEG on upload anyway. It bundles libheif and ships musl wheels (x86_64 and aarch64), so it installs on Alpine without a compiler. Because that copy of libheif isn't patched through your package manager, update `pillow-heif` when it releases fixes. HEIC is also capped by the 40 megapixel limit above, and HEIC can't be decoded at reduced size like JPEG, so a 48 MP HEIC is refused.
 
 - **Docker:** included in the image. Build with `--build-arg HEIC=0` to leave it out; where no wheel exists for the platform the build continues without it.
-- **Alpine installer:** `DINNER_HEIC=1 sh deploy/install-alpine.sh` (or the one-file installer) installs it into `/opt/dinner-log/vendor` without dependencies, checks that it can really decode, and sets `PYTHONPATH` in `/etc/conf.d/dinner-log`. It needs Alpine's `py3-pillow` to be 11.1 or newer; if the check fails, the installer says so and carries on without HEIC. Re-run with `DINNER_HEIC=1` to update it; without the variable an existing install is kept.
+- **Alpine installer:** `DINNER_HEIC=1 sh deploy/install-alpine.sh` (or the one-file installer) installs it into `/opt/dinner-log/vendor` without dependencies, checks that it can really decode, and sets `PYTHONPATH` in `/etc/conf.d/dinner-log`. It needs Alpine's `py3-pillow` to be 11.1 or newer; if the check fails, the installer says so and carries on without HEIC. Re-run with `DINNER_HEIC=1` to update it; without the variable an existing install is kept. It stays there under ha-deploy's release mode too (see Deployed on every merge).
 - **A checkout:** `pip install -r deploy/requirements-heic.txt`.
 
 Alpine also packages it as `py3-pillow_heif`, but only in the `testing` repository, so the wheel is the better route.
@@ -103,6 +148,7 @@ Photos uploaded before thumbnails existed have none until you run `backfill_thum
 
 ```sh
 # Alpine (the config file is root-only; exported variables carry DATA_DIR)
+# Deployed by ha-deploy? The app is in /opt/dinner-log/current: cd there instead.
 ( . /etc/conf.d/dinner-log && cd /opt/dinner-log && python3 -m backfill_thumbs --dry-run )
 ( . /etc/conf.d/dinner-log && cd /opt/dinner-log && python3 -m backfill_thumbs )
 chown -R dinnerlog:dinnerlog /var/lib/dinner-log/photos   # it ran as root; keep the files the app's
@@ -135,7 +181,7 @@ BACKUP_TARGET/files/dinner-log/photos/<name>.jpg
 - Snapshot folders are `0700` and files `0600`, owned by the service user: they hold every dinner and note. The target's permissions are up to you; it must be writable by the service user (uid 10001 under Docker).
 - Exit status is non-zero when anything failed, including a `BACKUP_TARGET` that isn't a writable folder (an NFS share that didn't mount, say). The local snapshot is still taken.
 
-**Alpine installer.** It installs `/etc/periodic/daily/dinner-log-backup` and enables `crond`; the job runs nightly as the `dinnerlog` user and logs to `/var/log/dinner-log-backup.log`. On upgrade it also takes a snapshot before restarting the service. If Cookbook Collection's installer has put its `app-backup` job on the same host, that job already backs up `/var/lib/dinner-log` (same layout on the target), so Dinner Log's job skips itself each night. Either install order works, and if `app-backup` is removed Dinner Log's job takes over. To run it by hand:
+**Alpine installer.** It installs `/etc/periodic/daily/dinner-log-backup` and enables `crond`; the job runs nightly as the `dinnerlog` user and logs to `/var/log/dinner-log-backup.log`. It finds `backup.py` in `/opt/dinner-log/current` on a host deployed by ha-deploy, and in `/opt/dinner-log` otherwise. On upgrade it also takes a snapshot before restarting the service. If Cookbook Collection's installer has put its `app-backup` job on the same host, that job already backs up `/var/lib/dinner-log` (same layout on the target), so Dinner Log's job skips itself each night. Either install order works, and if `app-backup` is removed Dinner Log's job takes over. To run it by hand:
 
 ```sh
 /etc/periodic/daily/dinner-log-backup; tail /var/log/dinner-log-backup.log
@@ -276,6 +322,7 @@ Dinners logged before uids existed have only the integer ids. `backfill_uids` re
 
 ```sh
 # Alpine (the config file is root-only; exported variables carry DATA_DIR and COOKBOOK_API_URL)
+# Deployed by ha-deploy? The app is in /opt/dinner-log/current: cd there instead.
 ( . /etc/conf.d/dinner-log && cd /opt/dinner-log && python3 -m backfill_uids --dry-run )
 ( . /etc/conf.d/dinner-log && cd /opt/dinner-log && python3 -m backfill_uids )
 
@@ -321,7 +368,7 @@ export CF_AUD=<Application Audience (AUD) tag>         # on the Access applicati
 Then restart. Every request, including the service worker, manifest and icons, must carry a valid `Cf-Access-Jwt-Assertion` (Access adds it to every request it lets through): signed by your team's current key, for this application's AUD, not expired. Anything else gets a short 403 page; the reason is in the log (`/var/log/dinner-log.log`), e.g. `Access refused: GET / from 192.168.1.20: no Access token (LAN_ACCESS is off)`.
 
 - **Unset, nothing changes.** With only one of the two set, the app refuses to start rather than run unprotected; likewise if PyJWT is missing (the Alpine installer adds `py3-jwt py3-cryptography`; Docker gets it from `requirements.txt`).
-- **Exceptions.** `/api/history` and `/api/photos/<file>` are called by Cookbook Collection with its bearer token instead, and check that token themselves. `/healthz` answers `ok` to anyone, for health checks; it says nothing else.
+- **Exceptions.** `/api/history` and `/api/photos/<file>` are called by Cookbook Collection with its bearer token instead, and check that token themselves. `/healthz` answers anyone, for health checks, with `{"status": "ok", "commit": ...}`: whether the database opens, and the commit the running code was built from (`null` when it isn't known). This repository is public, so that names nothing private; it says nothing else.
 - **Signing keys** come from `https://<team domain>/cdn-cgi/access/certs` and are cached. A token naming an unknown key triggers at most one fetch a minute, so junk tokens can't make the app hammer Cloudflare; if a fetch fails, the keys it already has keep working.
 - **Clock.** Up to a minute of clock difference with Cloudflare is tolerated. More than that and fresh sign-ins are refused as "issued in the future"; keep the server's time synced.
 
@@ -386,6 +433,7 @@ GitHub Actions, on every push, weekly, and on pull requests from forks:
   - *pytest*: the strict suite on Python 3.12, 3.13 and 3.14, with and without `pillow-heif`.
   - *alpine*: builds the one-file installer and runs it in an Alpine container under real OpenRC, on a pinned Alpine release (3.24) and, without blocking, on `alpine:latest` (each with and without `DINNER_HEIC=1`). Then it runs the strict suite on Alpine's Python packages and checks the installed service ([check-installed.sh](.github/scripts/check-installed.sh)): health, owners and modes, the generated `HISTORY_TOKEN`, photo upload and thumbnails, `/api/history`, the backup job, `backfill_thumbs`, the Access gate with placeholder settings, and a rerun of the installer.
   - *docker*: builds the image, runs it on an empty folder and checks the health check, a photo upload, uid 10001 ownership and a non-root process.
+  - *release*: rehearses continuous deployment with the real [ha-deploy](https://github.com/SDNick484/ha-deploy) in an Alpine 3.24 container ([rehearse.sh](deploy/rehearse.sh)): the installer, adoption into release mode, a deploy, a deploy that cannot start and must be rolled back, and the installer again on the adopted host. To run it locally (it tests the committed `HEAD`): `docker run --rm -v "$PWD:/src:ro" alpine:3.24 sh /src/deploy/rehearse.sh`.
 - **`Seam contract`** ([contract.yml](.github/workflows/contract.yml)): runs this app beside Cookbook Collection's `main` on loopback and checks the contract in its `docs/seam.md` (recipe uids, history matching by uid, "Pick for tonight" with `COOKBOOK_TOKEN`, `backfill_uids`). It also runs nightly, since the catalog changes on its own. To run it locally against your own checkouts:
 
 ```sh

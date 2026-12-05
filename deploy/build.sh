@@ -15,6 +15,15 @@ trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$(dirname "$OUT")" "$STAGE/dinner-log"
 cp -r app.py backfill_uids.py backfill_thumbs.py backup.py templates static deploy "$STAGE/dinner-log/"
 find "$STAGE" \( -name __pycache__ -o -name '*.pyc' \) -prune -exec rm -rf {} +
+# COMMIT is what /healthz reports as "commit": the SHA, then owner/name, the same two lines ha-deploy writes
+# into a release. Only a clean git checkout of this repo gets one: a build with local changes is not that
+# commit.
+if [ -e .git ] && SHA=$(git rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null) \
+        && [ -z "$(git status --porcelain 2>/dev/null)" ]; then
+    printf '%s\n%s\n' "$SHA" "${DINNER_LOG_REPO:-SDNick484/dinner-log}" > "$STAGE/dinner-log/COMMIT"
+else
+    echo "Not a clean git checkout: the payload has no COMMIT, so /healthz will report \"commit\": null."
+fi
 # The payload is written with Python's tarfile, not tar: every entry is root's whatever account builds it
 # (busybox tar, as on Alpine, has no --owner/--group), and it goes to a file rather than down a pipe, so a
 # failure stops the build instead of leaving an installer with an empty payload.

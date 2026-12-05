@@ -292,7 +292,7 @@ def test_cross_site_check_still_applies_with_a_token(app_on):
 def test_healthz_is_open(app_on):
     _, c, certs, _ = app_on
     r = get(c, "/healthz", peer={"REMOTE_ADDR": "203.0.113.50"}, base="http://anything.example")
-    assert r.status_code == 200 and text(r) == "ok\n" and certs.calls == 0
+    assert r.status_code == 200 and r.get_json()["status"] == "ok" and certs.calls == 0
 
 
 def test_history_works_by_bearer_only(tmp_path, env):

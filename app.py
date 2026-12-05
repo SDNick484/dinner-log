@@ -25,6 +25,9 @@ from flask import (Flask, abort, g, jsonify, redirect, render_template, request,
                    send_from_directory, url_for)
 from PIL import Image, ImageOps, JpegImagePlugin, UnidentifiedImageError
 
+# Where this file really is: under ha-deploy's release mode the service starts in /opt/dinner-log/current, a
+# link, and this resolves it to the release, so /healthz reports the commit of the code that is running.
+APP_DIR = os.path.dirname(os.path.realpath(__file__))
 DATA_DIR = os.environ.get("DATA_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "data"))
 PHOTO_DIR = os.path.join(DATA_DIR, "photos")
 DB_PATH = os.path.join(DATA_DIR, "meals.db")
@@ -1452,15 +1455,31 @@ def shared_photo(filename):
     return resp
 
 
+def deployed_commit():
+    """The commit this code was deployed from: the first line of COMMIT beside app.py, which the installer and
+    ha-deploy's release mode write. Read on every request, so it is never stale; None when the file is missing
+    or its first line is not a full 40 character lowercase SHA."""
+    try:
+        with open(os.path.join(APP_DIR, "COMMIT"), encoding="ascii", errors="replace") as f:
+            line = f.readline(128).strip()
+    except OSError:
+        return None
+    return line if re.fullmatch(r"[0-9a-f]{40}", line) else None
+
+
 @app.route("/healthz")
 @public_route
 def healthz():
-    """For health checks: answers without a login, says nothing beyond whether the database opens."""
+    """For health checks: answers without a login. Says whether the database opens and which commit is
+    deployed (the repository is public, so that names nothing private), and nothing else."""
     try:
         db().execute("SELECT 1").fetchone()
+        status, code = "ok", 200
     except sqlite3.Error:
-        return "database unavailable\n", 503, {"Content-Type": "text/plain", "Cache-Control": "no-store"}
-    return "ok\n", 200, {"Content-Type": "text/plain", "Cache-Control": "no-store"}
+        status, code = "database unavailable", 503
+    resp = jsonify(status=status, commit=deployed_commit())
+    resp.headers["Cache-Control"] = "no-store"
+    return resp, code
 
 
 @app.route("/sw.js")

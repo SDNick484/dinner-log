@@ -75,7 +75,11 @@ URL="http://127.0.0.1:$(setting DINNER_PORT)"
 check_service() {
     step "Service"
     expect "/healthz" "$(http "$URL/healthz")" 200
-    expect "/healthz body" "$(cat "$WORK/body")" ok
+    expect "/healthz Content-Type" "$(header content-type)" application/json
+    expect "/healthz status" "$(py 'import json, sys; print(json.load(open(sys.argv[1]))["status"])' "$WORK/body")" ok
+    # The commit the installer was built from (deploy/build.sh writes COMMIT from a clean checkout), or none.
+    expect "/healthz commit" "$(py 'import json, sys; print(json.load(open(sys.argv[1]))["commit"] or "")' "$WORK/body")" \
+        "$(sed -n 1p "$APP_DIR/COMMIT" 2>/dev/null || true)"
     rc-service dinner-log status >/dev/null || fail "rc-service dinner-log status"
     uid=$(id -u dinnerlog)
     n=0
