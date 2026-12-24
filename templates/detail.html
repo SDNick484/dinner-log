@@ -48,8 +48,9 @@
   {% if photos %}
   <div class="gallery">
     {% for p in photos %}
+      {% set size = photo_size(p.filename) %}
       <a href="{{ url_for('photo', filename=p.filename) }}" target="_blank">
-        <img src="{{ url_for('photo', filename=p.filename) }}" alt="Photo of {{ meal.name }}" loading="lazy">
+        <img src="{{ url_for('photo', filename=p.filename) }}" alt="Photo of {{ meal.name }}" loading="lazy"{% if size %} width="{{ size[0] }}" height="{{ size[1] }}"{% endif %}>
       </a>
       {% if p.shared and share_ok %}<p class="shared-mark">On the cookbook page (public)</p>{% endif %}
     {% endfor %}

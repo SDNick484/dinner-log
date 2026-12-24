@@ -437,6 +437,23 @@ def thumb_file(filename):
     return thumb if os.path.isfile(os.path.join(PHOTO_DIR, thumb)) else filename
 
 
+_photo_sizes = {}  # file name -> (width, height); a stored photo never changes, so an entry never goes stale
+
+
+@app.template_global()
+def photo_size(filename):
+    """(width, height) of a stored photo, read from its header, so the page can keep its space while it loads.
+
+    None when it can't be read, which is not remembered: the file may be put back."""
+    if filename not in _photo_sizes:
+        try:
+            with Image.open(os.path.join(PHOTO_DIR, filename), formats=("JPEG",)) as img:
+                _photo_sizes[filename] = img.size
+        except (OSError, Image.DecompressionBombError):
+            return None
+    return _photo_sizes[filename]
+
+
 def save_photos(meal_id, files):
     """Downscale and store uploads. Returns how many files were skipped."""
     skipped = 0
