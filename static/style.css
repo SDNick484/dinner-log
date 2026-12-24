@@ -97,7 +97,7 @@ legend { font-size: .85rem; color: var(--muted); font-weight: 600; padding: 0 6p
 .notes { white-space: pre-wrap; background: var(--card); border: 1px solid var(--line);
   padding: 10px 12px; border-radius: 10px; }
 .gallery { display: grid; gap: 10px; margin-top: 14px; }
-.gallery img { width: 100%; border-radius: 12px; display: block; }
+.gallery img { width: 100%; height: auto; border-radius: 12px; display: block; }
 
 .day-input-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .day-input-row input[type=date] { flex: 1; }
