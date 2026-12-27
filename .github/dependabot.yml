@@ -5,6 +5,7 @@ updates:
     directory: /
     schedule:
       interval: weekly
+      day: monday
     groups:
       actions:
         patterns: ["*"]
@@ -15,6 +16,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+      day: monday
+    groups:
+      docker:
+        patterns: ["*"]
 
   # requirements.txt (Docker and dev) and deploy/requirements-heic.txt. Production on Alpine uses apk, not pip,
   # and these are floors, so one grouped PR a week is plenty.
@@ -22,6 +27,7 @@ updates:
     directories: ["/", "/deploy"]
     schedule:
       interval: weekly
+      day: monday
     groups:
       python:
         patterns: ["*"]
